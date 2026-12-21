@@ -64,7 +64,12 @@ To use person names, name the faces in Lightroom's People view first, and in the
 
 No face detector finds every face. Small, blurred, turned-away or partly covered faces can be missed, so **check the photos before you publish them**, especially for child-protection or legal reasons. Use **Mark only** or the preview to see what is found, raise the sensitivity, or name the missed faces in Lightroom (named regions are covered too).
 
-Numbers from our tests on Linux (the same code as the macOS and Windows builds), on a 6000 x 4000 (24 MP) synthetic crowd photo: see [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
+In our tests (details in [docs/TEST_REPORT.md](docs/TEST_REPORT.md)):
+
+- a 24 MP synthetic crowd photo: all 96 faces found (22 to 420 px wide), no false marks, about 2 seconds per photo including the cover and JPEG encode;
+- real event and group photos from a public research set: about 89% of faces 16 px or larger found at normal sensitivity, about 92% at high (95-96% of faces 64 px or larger).
+
+Lightroom Classic itself was not part of the automated tests; see [docs/MANUAL_TEST_CHECKLIST.md](docs/MANUAL_TEST_CHECKLIST.md).
 
 ## How it works
 
