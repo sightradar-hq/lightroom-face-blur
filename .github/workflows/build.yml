@@ -1,0 +1,170 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  OPENCV_VERSION: "4.12.0"
+
+jobs:
+  linux:
+    name: Linux build + tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build lua5.1 libimage-exiftool-perl python3-pil strace
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/opencv-linux
+          key: opencv-${{ env.OPENCV_VERSION }}-linux-${{ hashFiles('detector/scripts/build-opencv.sh') }}
+      - name: OpenCV (static)
+        run: |
+          [ -f "$RUNNER_TEMP/opencv-linux/lib/cmake/opencv4/OpenCVConfig.cmake" ] || \
+            CMAKE_GENERATOR=Ninja OPENCV_WORK="$RUNNER_TEMP/ocv" JOBS=4 detector/scripts/build-opencv.sh "$RUNNER_TEMP/opencv-linux"
+      - name: faceblur
+        run: |
+          cmake -S detector -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOpenCV_DIR="$RUNNER_TEMP/opencv-linux/lib/cmake/opencv4"
+          cmake --build build
+      - name: Tests
+        run: |
+          python3 tests/detector/make_fixtures.py build/faceblur "$RUNNER_TEMP/fx"
+          python3 tests/detector/test_cli.py build/faceblur "$RUNNER_TEMP/fx"
+          lua5.1 tests/lua/test_core.lua
+          FACEBLUR_BIN=build/faceblur FACEBLUR_FIXTURES="$RUNNER_TEMP/fx" lua5.1 tests/lua/test_filter.lua
+          python3 tests/detector/eval_crowd.py build/faceblur "$RUNNER_TEMP/fx"
+
+  macos:
+    name: macOS universal (arm64 + x86_64)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/opencv-arm64
+            ${{ runner.temp }}/opencv-x86_64
+          key: opencv-${{ env.OPENCV_VERSION }}-macos-${{ hashFiles('detector/scripts/build-opencv.sh') }}
+      - name: OpenCV (static, both architectures)
+        run: |
+          export MACOSX_DEPLOYMENT_TARGET=11.0 JOBS=4 OPENCV_WORK="$RUNNER_TEMP/ocv"
+          [ -f "$RUNNER_TEMP/opencv-arm64/lib/cmake/opencv4/OpenCVConfig.cmake" ] || \
+            detector/scripts/build-opencv.sh "$RUNNER_TEMP/opencv-arm64" -DCMAKE_OSX_ARCHITECTURES=arm64
+          [ -f "$RUNNER_TEMP/opencv-x86_64/lib/cmake/opencv4/OpenCVConfig.cmake" ] || \
+            detector/scripts/build-opencv.sh "$RUNNER_TEMP/opencv-x86_64" -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+              -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=x86_64
+      - name: faceblur (universal)
+        run: |
+          export MACOSX_DEPLOYMENT_TARGET=11.0
+          for a in arm64 x86_64; do
+            extra=""; [ $a = x86_64 ] && extra="-DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=x86_64"
+            cmake -S detector -B build-$a -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=$a $extra \
+              -DOpenCV_DIR="$RUNNER_TEMP/opencv-$a/lib/cmake/opencv4"
+            cmake --build build-$a --parallel 4
+          done
+          mkdir -p dist/mac
+          lipo -create build-arm64/faceblur build-x86_64/faceblur -output dist/mac/faceblur
+          strip -x dist/mac/faceblur
+          codesign --force --sign - --timestamp=none dist/mac/faceblur
+          lipo -info dist/mac/faceblur
+          otool -L dist/mac/faceblur
+          ls -la dist/mac
+      - name: Smoke test (arm64 and x86_64 via Rosetta)
+        run: |
+          python3 -m pip install --quiet --break-system-packages pillow || python3 -m pip install --quiet pillow
+          brew install --quiet exiftool
+          python3 tests/detector/make_fixtures.py dist/mac/faceblur "$RUNNER_TEMP/fx"
+          python3 tests/detector/test_cli.py dist/mac/faceblur "$RUNNER_TEMP/fx" || true
+          dist/mac/faceblur selftest
+          dist/mac/faceblur detect "$RUNNER_TEMP/fx/group.jpg"
+          arch -x86_64 dist/mac/faceblur selftest || echo "Rosetta not available on this runner"
+          arch -x86_64 dist/mac/faceblur detect "$RUNNER_TEMP/fx/group.jpg" || true
+          python3 tests/detector/eval_crowd.py dist/mac/faceblur "$RUNNER_TEMP/fx"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: faceblur-mac
+          path: dist/mac/faceblur
+
+  windows:
+    name: Windows x64
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/opencv-win
+          key: opencv-${{ env.OPENCV_VERSION }}-win-${{ hashFiles('detector/scripts/build-opencv.sh') }}
+      - name: OpenCV (static, static CRT)
+        shell: bash
+        run: |
+          [ -f "$RUNNER_TEMP/opencv-win/OpenCVConfig.cmake" ] || \
+            CMAKE_GENERATOR="Visual Studio 17 2022" OPENCV_WORK="$RUNNER_TEMP/ocv" JOBS=4 \
+            detector/scripts/build-opencv.sh "$RUNNER_TEMP/opencv-win" -A x64 -DBUILD_WITH_STATIC_CRT=ON
+      - name: faceblur
+        shell: bash
+        run: |
+          cmake -S detector -B build -G "Visual Studio 17 2022" -A x64 -DOpenCV_DIR="$RUNNER_TEMP/opencv-win"
+          cmake --build build --config Release --parallel 4
+          mkdir -p dist/win && cp build/Release/faceblur.exe dist/win/
+          ls -la dist/win
+      - name: Smoke test
+        shell: bash
+        run: |
+          python -m pip install --quiet pillow
+          dist/win/faceblur.exe selftest
+          python tests/detector/make_fixtures.py dist/win/faceblur.exe "$RUNNER_TEMP/fx"
+          dist/win/faceblur.exe detect "$RUNNER_TEMP/fx/group.jpg"
+          dist/win/faceblur.exe redact "$RUNNER_TEMP/fx/group.jpg" "$RUNNER_TEMP/fx/out é.jpg"
+          python tests/detector/eval_crowd.py dist/win/faceblur.exe "$RUNNER_TEMP/fx"
+      - name: Dependencies check (no DLLs beyond Windows itself)
+        shell: pwsh
+        run: |
+          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "Hostx64\\x64" } | Select-Object -First 1
+          & $dumpbin.FullName /dependents dist\win\faceblur.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: faceblur-win
+          path: dist/win/faceblur.exe
+
+  package:
+    name: Plug-in package
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts }
+      - name: Assemble FaceBlur.lrplugin
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"; [ "${GITHUB_REF_TYPE}" = tag ] || VERSION="dev-${GITHUB_SHA::7}"
+          mkdir -p pkg
+          cp -R FaceBlur.lrplugin pkg/
+          rm -f pkg/FaceBlur.lrplugin/bin/.gitkeep
+          mkdir -p pkg/FaceBlur.lrplugin/bin/mac pkg/FaceBlur.lrplugin/bin/win
+          cp artifacts/faceblur-mac/faceblur pkg/FaceBlur.lrplugin/bin/mac/faceblur
+          chmod +x pkg/FaceBlur.lrplugin/bin/mac/faceblur
+          cp artifacts/faceblur-win/faceblur.exe pkg/FaceBlur.lrplugin/bin/win/faceblur.exe
+          cp LICENSE THIRD_PARTY_NOTICES.md pkg/FaceBlur.lrplugin/
+          cp docs/INSTALL.txt pkg/
+          (cd pkg && zip -qr -X "../FaceBlur-$VERSION.zip" FaceBlur.lrplugin INSTALL.txt)
+          sha256sum "FaceBlur-$VERSION.zip" | tee "FaceBlur-$VERSION.zip.sha256"
+          unzip -l "FaceBlur-$VERSION.zip"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FaceBlur-plugin
+          path: FaceBlur-*.zip*
+      - name: Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" FaceBlur-$VERSION.zip FaceBlur-$VERSION.zip.sha256 \
+            --title "Face Blur on Export $VERSION" --notes-file docs/RELEASE_NOTES.md

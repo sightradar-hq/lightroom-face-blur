@@ -1,0 +1,12 @@
+Face Blur on Export - install
+
+1. Unzip this file. Move the folder FaceBlur.lrplugin somewhere it can stay
+   (for example Documents/Lightroom Plugins).
+2. In Lightroom Classic: File > Plug-in Manager > Add, pick FaceBlur.lrplugin, Done.
+3. In the Plug-in Manager, click "Check the face detector".
+   On macOS, if it says the detector is blocked, click "Clear the flag and retry".
+4. Export: in the Export dialog, under Post-Process Actions (bottom left),
+   open Face Blur, select it and click Insert. Set Image Format to JPEG.
+
+Everything runs on your computer; photos are not uploaded.
+Help: https://sightradar.com/tools/lightroom-face-blur-plugin

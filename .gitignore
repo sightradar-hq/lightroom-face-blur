@@ -1,0 +1,8 @@
+build*/
+_opencv/
+dist/
+pkg/
+*.zip
+.DS_Store
+FaceBlur.lrplugin/bin/mac/
+FaceBlur.lrplugin/bin/win/
