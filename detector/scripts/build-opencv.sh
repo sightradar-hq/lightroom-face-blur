@@ -7,7 +7,12 @@ OPENCV_VERSION="${OPENCV_VERSION:-4.12.0}"
 WORK="${OPENCV_WORK:-$(pwd)/_opencv}"
 mkdir -p "$WORK"
 if [ ! -d "$WORK/opencv-$OPENCV_VERSION" ]; then
-  curl -fsSL "https://github.com/opencv/opencv/archive/refs/tags/$OPENCV_VERSION.tar.gz" | tar -xz -C "$WORK"
+  # git clone (archive downloads are rate-limited on CI runners), with retries
+  for i in 1 2 3 4; do
+    git clone -q --depth 1 --branch "$OPENCV_VERSION" https://github.com/opencv/opencv.git "$WORK/opencv-$OPENCV_VERSION" && break
+    rm -rf "$WORK/opencv-$OPENCV_VERSION"; sleep $((i * 20))
+  done
+  [ -d "$WORK/opencv-$OPENCV_VERSION" ] || { echo "could not fetch OpenCV $OPENCV_VERSION" >&2; exit 1; }
 fi
 BUILD="$WORK/build-$(basename "$PREFIX")"
 cmake -S "$WORK/opencv-$OPENCV_VERSION" -B "$BUILD" -G "${CMAKE_GENERATOR:-Unix Makefiles}" \
