@@ -40,8 +40,8 @@ face blur, blur faces, pixelate faces, anonymize, redact, privacy, GDPR, school 
 The plug-in processes photos only on the user's computer. It does not upload images, does not collect analytics, does not need an account and makes no network requests. Buttons in the Plug-in Manager open sightradar.com in the browser only when the user clicks them.
 
 ## Assets in this folder (to create or check before submitting)
-- `icon-512.png`: product icon (SightRadar mark on a face-blur glyph). TODO by the submitter from sightradar-assets/icon-512.png.
-- Screenshots 1280x800: (1) before/after of the synthetic group photo (docs/images/before-after.jpg), (2) the Export dialog's Face Blur section, (3) the summary dialog, (4) the preview with red boxes. Screenshots 2-4 need a real Lightroom run (manual checklist), with synthetic faces only.
+- `icon-512.png`: product icon (the SightRadar mark), included.
+- Screenshots: (1) `screenshot-1-before-after.jpg`, included (synthetic faces; resize to the size Adobe asks for), (2) the Export dialog's Face Blur section, (3) the summary dialog, (4) the preview with red boxes. Screenshots 2-4 need a real Lightroom run (manual checklist), with synthetic faces only.
 - Package: the release zip from GitHub Releases (FaceBlur-1.0.0.zip).
 
 ## Owner steps
