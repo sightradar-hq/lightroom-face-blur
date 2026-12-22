@@ -3,7 +3,7 @@ project(faceblur CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(FACEBLUR_VERSION "1.0.0" CACHE STRING "Version string")
+set(FACEBLUR_VERSION "1.1.0" CACHE STRING "Version string")
 
 if(MSVC)
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

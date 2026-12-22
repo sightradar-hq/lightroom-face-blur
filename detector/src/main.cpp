@@ -2,6 +2,7 @@
 // Used by the "Face Blur on Export" Lightroom Classic plug-in.
 // Everything runs on this computer; nothing is uploaded.
 // MIT licence, SightRadar team.
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -12,6 +13,7 @@
 #include <opencv2/core.hpp>
 #include <opencv2/core/utility.hpp>
 #include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -21,6 +23,7 @@
 #include "xmpregions.hpp"
 
 #ifdef _WIN32
+#define NOMINMAX  // windows.h would redefine std::min and std::max
 #include <windows.h>
 #endif
 
@@ -58,14 +61,15 @@ bool writeFileAtomic(const fs::path& p, const std::vector<uint8_t>& data) {
     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
     if (!f) return false;
     f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
-    if (!f) return false;
+    f.close();  // a full disk often shows only here
+    if (!f) {
+      std::error_code ignored;
+      fs::remove(tmp, ignored);
+      return false;
+    }
   }
   std::error_code ec;
   fs::rename(tmp, p, ec);
-  if (ec) {
-    fs::remove(p, ec);
-    fs::rename(tmp, p, ec);
-  }
   if (ec) {
     fs::remove(tmp, ec);
     return false;
@@ -80,8 +84,8 @@ std::string lower(std::string s) {
 
 struct Args {
   std::string cmd, in, out;
-  std::string style = "pixelate";
-  float pad = 0.25f;
+  std::string style = "blur";
+  float pad = 0;
   int minFace = 16;
   float score = 0.6f;
   int quality = 92;
@@ -89,6 +93,7 @@ struct Args {
   std::string people = "all";     // all | untagged | tagged
   int detail = 4096;
   int threads = 0;
+  long long maxBytes = 0;  // 0 = no limit
   bool json = false;
 };
 
@@ -102,12 +107,14 @@ void usage() {
       "  faceblur selftest\n"
       "  faceblur --version\n\n"
       "Options:\n"
-      "  --style blur|pixelate|box|outline   redaction style (default pixelate; outline only marks)\n"
-      "  --pad 0.25          extra margin around each face, as a fraction of its size\n"
+      "  --style blur|strong|pixelate|box|outline   how to hide a face (default blur: soft, face-shaped;\n"
+      "                      strong is smoother and more even; outline only marks)\n"
+      "  --pad 0             extra margin around each face, as a share of its size (0.25 also covers the hair)\n"
       "  --min-face 16       ignore faces smaller than this many pixels\n"
       "  --score 0.6         detector confidence, 0.3-0.95 (lower finds more faces)\n"
       "  --detail 4096       long side for the small-face pass; 0 = full resolution\n"
       "  --quality 92        JPEG quality when the photo is re-encoded\n"
+      "  --max-bytes N       lower the JPEG quality until the file is at most N bytes\n"
       "  --metadata keep|strip   keep the file's metadata (minus thumbnails) or strip it\n"
       "  --people all|untagged|tagged   use the file's named face regions (XMP):\n"
       "                      untagged = redact only faces without a person name\n"
@@ -136,6 +143,7 @@ bool parseArgs(const std::vector<std::string>& a, Args& o, std::string& err) {
     else if (k == "--people") { if (!val(v)) return false; o.people = lower(v); }
     else if (k == "--detail") { if (!val(v)) return false; o.detail = std::stoi(v); }
     else if (k == "--threads") { if (!val(v)) return false; o.threads = std::stoi(v); }
+    else if (k == "--max-bytes") { if (!val(v)) return false; o.maxBytes = std::stoll(v); }
     else if (k.size() > 1 && k[0] == '-' && k[1] == '-') { err = "unknown option " + k; return false; }
     else pos.push_back(k);
   }
@@ -205,7 +213,12 @@ void print(const Report& r, bool json) {
                     f.box.width, f.box.height, f.score);
       o << (i ? "," : "") << b << "\"tagged\":" << (f.tagged ? "true" : "false")
         << ",\"from_region\":" << (f.fromRegion ? "true" : "false") << ",\"redacted\":" << (f.redact ? "true" : "false")
-        << ",\"name\":\"" << jsonEscape(f.name) << "\"}";
+        << ",\"points\":[";
+      for (int k = 0; f.hasPoints && k < 5; k++) {
+        std::snprintf(b, sizeof b, "%s[%.2f,%.2f]", k ? "," : "", f.point[k].x, f.point[k].y);
+        o << b;
+      }
+      o << "],\"name\":\"" << jsonEscape(f.name) << "\"}";
     }
     o << "]}";
     std::cout << o.str() << std::endl;
@@ -229,13 +242,16 @@ int fail(const std::string& msg, bool json) {
   return 2;
 }
 
-// Matches detector faces with the file's face regions.
+// Matches detector faces with the file's face regions, best overlap first. A
+// region names ONE person, so it can match only one face: a neighbour whose box
+// also overlaps it must not be taken for the named person.
 void applyPeople(std::vector<Face>& faces, const std::vector<Region>& regions, const cv::Size& size,
                  const std::string& people, int* matched) {
   std::vector<bool> used(regions.size(), false);
-  for (auto& f : faces) {
-    float best = 0;
-    int bi = -1;
+  struct Pair { float score; size_t face, region; };
+  std::vector<Pair> pairs;
+  for (size_t fi = 0; fi < faces.size(); fi++) {
+    const auto& f = faces[fi];
     for (size_t i = 0; i < regions.size(); i++) {
       const auto& g = regions[i];
       if (!g.type.empty() && g.type != "Face") continue;
@@ -245,15 +261,18 @@ void applyPeople(std::vector<Face>& faces, const std::vector<Region>& regions, c
       cv::Point2f fc(f.box.x + f.box.width / 2, f.box.y + f.box.height / 2);
       cv::Point2f rc(rb.x + rb.width / 2, rb.y + rb.height / 2);
       if (v < 0.2f && !(rb.contains(fc) && f.box.contains(rc))) continue;
-      if (v + 0.01f > best) { best = v + 0.01f; bi = int(i); }
+      pairs.push_back({v, fi, i});
     }
-    if (bi >= 0) {
-      used[bi] = true;
-      if (!regions[bi].name.empty()) {
-        f.tagged = true;
-        f.name = regions[bi].name;
-        (*matched)++;
-      }
+  }
+  std::sort(pairs.begin(), pairs.end(), [](const Pair& x, const Pair& y) { return x.score > y.score; });
+  std::vector<bool> taken(faces.size(), false);
+  for (const auto& p : pairs) {
+    if (taken[p.face] || used[p.region]) continue;
+    taken[p.face] = used[p.region] = true;
+    if (!regions[p.region].name.empty()) {
+      faces[p.face].tagged = true;
+      faces[p.face].name = regions[p.region].name;
+      (*matched)++;
     }
   }
   // Regions the detector missed: Lightroom (or the photographer) found a face
@@ -278,6 +297,40 @@ void applyPeople(std::vector<Face>& faces, const std::vector<Region>& regions, c
   }
 }
 
+// The photo the right way up, 8-bit BGR, for the detector.
+cv::Mat upright8(const cv::Mat& img, int orientation) {
+  cv::Mat m = img;
+  if (m.depth() == CV_16U) m.convertTo(m, CV_8U, 1.0 / 257);
+  if (m.channels() == 1) cv::cvtColor(m, m, cv::COLOR_GRAY2BGR);
+  else if (m.channels() == 4) cv::cvtColor(m, m, cv::COLOR_BGRA2BGR);
+  switch (orientation) {
+    case 2: cv::flip(m, m, 1); break;
+    case 3: cv::rotate(m, m, cv::ROTATE_180); break;
+    case 4: cv::flip(m, m, 0); break;
+    case 5: cv::transpose(m, m); break;
+    case 6: cv::rotate(m, m, cv::ROTATE_90_CLOCKWISE); break;
+    case 7: cv::transpose(m, m); cv::rotate(m, m, cv::ROTATE_180); break;
+    case 8: cv::rotate(m, m, cv::ROTATE_90_COUNTERCLOCKWISE); break;
+    default: break;
+  }
+  return m;
+}
+
+// A box found on the upright photo, in the pixels of the stored photo (W x H).
+cv::Rect2f toStored(const cv::Rect2f& b, int orientation, float W, float H) {
+  const float x = b.x, y = b.y, w = b.width, h = b.height;
+  switch (orientation) {
+    case 2: return {W - x - w, y, w, h};
+    case 3: return {W - x - w, H - y - h, w, h};
+    case 4: return {x, H - y - h, w, h};
+    case 5: return {y, x, h, w};
+    case 6: return {y, H - x - w, h, w};
+    case 7: return {W - y - h, H - x - w, h, w};
+    case 8: return {W - y - h, x, h, w};
+    default: return b;
+  }
+}
+
 int selftest(bool json) {
   // Builds a detector and runs it on a blank frame: checks that the embedded
   // model loads on this machine.
@@ -299,14 +352,23 @@ int run(const Args& a) {
   auto t0 = std::chrono::steady_clock::now();
   std::vector<uint8_t> bytes;
   if (!readFile(toPath(a.in), bytes)) return fail("cannot read " + a.in, a.json);
-  bool jpeg = isJpeg(bytes);
-  cv::Mat img = cv::imdecode(bytes, cv::IMREAD_COLOR | cv::IMREAD_IGNORE_ORIENTATION);
+  const bool jpeg = isJpeg(bytes), png = isPng(bytes);
+  // PNG: keep 16-bit colour and transparency. JPEG: keep black-and-white files black-and-white.
+  cv::Mat img = cv::imdecode(bytes, png ? int(cv::IMREAD_UNCHANGED)
+                                        : int(cv::IMREAD_ANYCOLOR) | int(cv::IMREAD_IGNORE_ORIENTATION));
   if (img.empty()) return fail("cannot decode image " + a.in, a.json);
 
   std::vector<Region> regions;
+  int orientation = 1;
   if (jpeg) {
     JpegParts parts = splitJpeg(bytes);
-    if (parts.ok) regions = parseRegions(extractXmp(parts));
+    if (parts.ok) {
+      regions = parseRegions(extractXmp(parts));
+      orientation = jpegOrientation(parts);
+    }
+  } else if (png) {
+    regions = parseRegions(extractPngXmp(bytes));
+    orientation = pngOrientation(bytes);
   }
 
   DetectOptions opt;
@@ -314,7 +376,14 @@ int run(const Args& a) {
   opt.minFace = a.minFace;
   opt.detail = a.detail;
   Detector det(a.score);
-  auto faces = det.detect(img, opt);
+  auto faces = det.detect(upright8(img, orientation), opt);
+  for (auto& f : faces) {
+    f.box = toStored(f.box, orientation, float(img.cols), float(img.rows));
+    for (auto& e : f.point) {
+      cv::Rect2f p = toStored(cv::Rect2f(e.x, e.y, 0, 0), orientation, float(img.cols), float(img.rows));
+      e = cv::Point2f(p.x, p.y);
+    }
+  }
   int detected = int(faces.size());
   int matched = 0;
   int namedRegions = 0;
@@ -344,29 +413,54 @@ int run(const Args& a) {
     int thumbs = 0;
     std::string action;
     std::string ext = lower(toPath(a.out).extension().string());
-    bool outJpeg = ext == ".jpg" || ext == ".jpeg" || ext == ".jpe" || ext.empty();
-    if (toRedact == 0 && jpeg && outJpeg) {
+    const bool outJpeg = ext == ".jpg" || ext == ".jpeg" || ext == ".jpe" || ext.empty();
+    if (!outJpeg && ext != ".png") return fail("only JPEG and PNG files can be written, not " + ext, a.json);
+    r.set("style", a.style);
+    if (toRedact == 0 && ((jpeg && outJpeg) || (png && !outJpeg))) {
       // Nothing to cover: do not re-encode (no quality loss).
-      if (mode == MetaMode::Strip) { out = stripLossless(bytes); action = "metadata_stripped"; }
-      else { out = bytes; action = "unchanged"; }
-      if (out.empty()) return fail("cannot parse JPEG structure", a.json);
+      if (mode == MetaMode::Keep) { out = bytes; action = "unchanged"; }
+      else {
+        out = jpeg ? stripLossless(bytes) : mergePngMetadata(bytes, bytes, mode, nullptr);
+        action = "metadata_stripped";
+      }
+      if (out.empty()) return fail("cannot parse the file structure", a.json);
     } else {
+      std::vector<cv::Mat> before(faces.size());
+      for (size_t i = 0; i < faces.size(); i++)
+        if (faces[i].redact) before[i] = faceSample(img, faces[i].box);
       for (auto& f : faces)
-        if (f.redact) redactFace(img, f.box, style, a.pad);
+        if (f.redact) redactFace(img, f, style, a.pad);
+      if (style != Style::Outline)
+        for (size_t i = 0; i < faces.size(); i++)
+          if (faces[i].redact && !isCovered(before[i], faceSample(img, faces[i].box)))
+            return fail("a face area did not change, so the photo was not saved", a.json);
       std::vector<uchar> enc;
       if (outJpeg) {
-        std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, a.quality, cv::IMWRITE_JPEG_OPTIMIZE, 1};
-        if (a.quality >= 90) {
-          params.push_back(cv::IMWRITE_JPEG_SAMPLING_FACTOR);
-          params.push_back(cv::IMWRITE_JPEG_SAMPLING_FACTOR_444);
+        cv::Mat flat = img;
+        if (flat.depth() == CV_16U) flat.convertTo(flat, CV_8U, 1.0 / 257);
+        if (flat.channels() == 4) cv::cvtColor(flat, flat, cv::COLOR_BGRA2BGR);
+        int quality = a.quality;
+        while (true) {
+          std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, quality, cv::IMWRITE_JPEG_OPTIMIZE, 1};
+          if (quality >= 90) {
+            params.push_back(cv::IMWRITE_JPEG_SAMPLING_FACTOR);
+            params.push_back(cv::IMWRITE_JPEG_SAMPLING_FACTOR_444);
+          }
+          if (!cv::imencode(".jpg", flat, enc, params)) return fail("cannot encode JPEG", a.json);
+          thumbs = 0;
+          out = jpeg ? mergeMetadata(bytes, enc, mode, &thumbs) : std::vector<uint8_t>(enc.begin(), enc.end());
+          if (a.maxBytes <= 0 || (long long)out.size() <= a.maxBytes || quality <= 10) break;
+          // Jump close to the goal, then step.
+          quality = std::max(10, (long long)out.size() > a.maxBytes * 2 ? quality * 2 / 3 : quality - 5);
         }
-        if (!cv::imencode(".jpg", img, enc, params)) return fail("cannot encode JPEG", a.json);
-        out = jpeg ? mergeMetadata(bytes, enc, mode, &thumbs) : std::vector<uint8_t>(enc.begin(), enc.end());
-        if (!jpeg && mode == MetaMode::Keep) r.set("warning", "metadata is only kept for JPEG input");
+        r.set("quality", quality);
+        if (a.maxBytes > 0 && (long long)out.size() > a.maxBytes) r.set("over_limit", 1);
+        if (!jpeg) r.set("warning", "metadata is only kept when input and output have the same format");
       } else {
-        if (!cv::imencode(ext, img, enc)) return fail("cannot encode " + ext, a.json);
-        out.assign(enc.begin(), enc.end());
-        if (mode == MetaMode::Keep) r.set("warning", "metadata is only kept for JPEG output");
+        if (!cv::imencode(".png", img, enc)) return fail("cannot encode PNG", a.json);
+        out = png ? mergePngMetadata(bytes, enc, mode, &thumbs) : std::vector<uint8_t>(enc.begin(), enc.end());
+        if (out.empty()) return fail("cannot parse the PNG structure", a.json);
+        if (!png) r.set("warning", "metadata is only kept when input and output have the same format");
       }
       action = toRedact ? "redacted" : "reencoded";
     }

@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build lua5.1 libimage-exiftool-perl python3-pil strace
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build lua5.1 libimage-exiftool-perl python3-pil imagemagick strace
       - uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/opencv-linux
@@ -79,9 +79,10 @@ jobs:
       - name: Smoke test (arm64 and x86_64 via Rosetta)
         run: |
           python3 -m pip install --quiet --break-system-packages pillow || python3 -m pip install --quiet pillow
-          brew install --quiet exiftool
+          brew install --quiet exiftool lua imagemagick
           python3 tests/detector/make_fixtures.py dist/mac/faceblur "$RUNNER_TEMP/fx"
-          python3 tests/detector/test_cli.py dist/mac/faceblur "$RUNNER_TEMP/fx" || true
+          python3 tests/detector/test_cli.py dist/mac/faceblur "$RUNNER_TEMP/fx"
+          FACEBLUR_BIN=dist/mac/faceblur FACEBLUR_FIXTURES="$RUNNER_TEMP/fx" lua tests/lua/test_filter.lua
           dist/mac/faceblur selftest
           dist/mac/faceblur detect "$RUNNER_TEMP/fx/group.jpg"
           arch -x86_64 dist/mac/faceblur selftest || echo "Rosetta not available on this runner"
@@ -123,6 +124,14 @@ jobs:
           dist/win/faceblur.exe detect "$RUNNER_TEMP/fx/group.jpg"
           dist/win/faceblur.exe redact "$RUNNER_TEMP/fx/group.jpg" "$RUNNER_TEMP/fx/out é.jpg"
           python tests/detector/eval_crowd.py dist/win/faceblur.exe "$RUNNER_TEMP/fx"
+          python -c "import sys; from pathlib import Path; b=Path(sys.argv[1]); assert (b/'out é.jpg').stat().st_size > 10000" "$RUNNER_TEMP/fx"
+      - name: Plug-in command line through cmd.exe
+        shell: pwsh
+        run: |
+          choco install lua --yes --no-progress | Select-Object -Last 2
+          $lua = Get-ChildItem "C:\Program Files (x86)\Lua","C:\ProgramData\chocolatey" -Recurse -Filter "lua*.exe" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^lua(5\.\d)?\.exe$" } | Select-Object -First 1
+          & $lua.FullName tests/lua/test_windows.lua "$PWD\dist\win\faceblur.exe" "$env:RUNNER_TEMP\fx\group.jpg"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Dependencies check (no DLLs beyond Windows itself)
         shell: pwsh
         run: |
@@ -155,6 +164,7 @@ jobs:
           cp docs/INSTALL.txt pkg/
           (cd pkg && zip -qr -X "../FaceBlur-$VERSION.zip" FaceBlur.lrplugin INSTALL.txt)
           sha256sum "FaceBlur-$VERSION.zip" | tee "FaceBlur-$VERSION.zip.sha256"
+          cp "FaceBlur-$VERSION.zip" FaceBlur.zip  # fixed name, so the web page can link to the latest one
           unzip -l "FaceBlur-$VERSION.zip"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
@@ -166,5 +176,5 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" FaceBlur-$VERSION.zip FaceBlur-$VERSION.zip.sha256 \
+          gh release create "$GITHUB_REF_NAME" FaceBlur.zip FaceBlur-$VERSION.zip FaceBlur-$VERSION.zip.sha256 \
             --title "Face Blur on Export $VERSION" --notes-file docs/RELEASE_NOTES.md

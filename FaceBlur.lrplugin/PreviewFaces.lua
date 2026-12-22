@@ -24,6 +24,15 @@ local Runner = require "FaceBlurRunner"
 local MAX_PHOTOS = 50
 local PREVIEW_EDGE = 3000
 
+-- Previews show uncovered faces, so do not leave old ones behind.
+local function removeOldPreviews()
+  local old = {}
+  for path in LrFileUtils.directoryEntries(LrPathUtils.getStandardFilePath("temp")) do
+    if LrPathUtils.leafName(path):match("^FaceBlur%-preview%-") then old[#old + 1] = path end
+  end
+  for _, path in ipairs(old) do Runner.removeFolder(path) end
+end
+
 LrTasks.startAsyncTask(function()
   LrFunctionContext.callWithContext("FaceBlurPreview", function(context)
     local catalog = LrApplication.activeCatalog()
@@ -36,9 +45,13 @@ LrTasks.startAsyncTask(function()
       photos = first
     end
 
-    local folder = LrPathUtils.child(LrPathUtils.getStandardFilePath("temp"),
-      "FaceBlur preview " .. os.date("%Y-%m-%d %H.%M.%S"))
-    LrFileUtils.createAllDirectories(folder)
+    removeOldPreviews()
+    local folder = Runner.makeWorkFolder("FaceBlur-preview")
+    if not folder then
+      LrDialogs.message("Face Blur", "Could not make a temporary folder. Is the disk full?", "critical")
+      return
+    end
+    context:addFailureHandler(function() Runner.removeFolder(folder) end)
 
     local progress = LrProgressScope { title = "Face Blur preview", functionContext = context }
     local session = LrExportSession {
@@ -75,7 +88,7 @@ LrTasks.startAsyncTask(function()
       local ok, path = rendition:waitForRender()
       if ok then
         firstPath = firstPath or path
-        local res = Runner.run(settings, path, path, 0.85, "outline")
+        local res = Runner.run(settings, path, path, { quality = 0.85, style = "outline" })
         results[#results + 1] = { name = LrPathUtils.leafName(path), result = res }
       else
         results[#results + 1] = { name = rendition.photo:getFormattedMetadata("fileName") or "photo",
@@ -86,15 +99,21 @@ LrTasks.startAsyncTask(function()
     progress:done()
 
     local head, notes, lines = Core.summarize(results, settings)
-    for k, line in ipairs(lines) do lines[k] = line:gsub(", %d+ covered", "") end
+    if #results == 0 then
+      Runner.removeFolder(folder)
+      return
+    end
+    for k, line in ipairs(lines) do lines[k] = line:gsub(", %d+ marked", "") end
     local body = table.concat(notes, "\n")
     if body ~= "" then body = body .. "\n\n" end
     body = body .. table.concat(lines, "\n") ..
       "\n\nThe preview uses default settings on copies up to " .. PREVIEW_EDGE .. " px. Faces are marked with red boxes."
-    local choice = LrDialogs.confirm("Face Blur preview: " .. head:gsub(", %d+ covered", ""), body,
+    local choice = LrDialogs.confirm("Face Blur preview: " .. (head:gsub(", %d+ marked", "")), body,
       "Show marked previews", "Close")
     if choice == "ok" and firstPath then
       LrShell.revealInShell(firstPath)
+    else
+      Runner.removeFolder(folder)
     end
   end)
 end)

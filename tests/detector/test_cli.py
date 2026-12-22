@@ -5,6 +5,7 @@ make_fixtures.py.  Usage: test_cli.py <faceblur-binary> <fixtures-dir>
 MIT licence, SightRadar team."""
 import json, os, shutil, subprocess, sys, tempfile
 from PIL import Image, ImageCms
+from hidden import LIMIT, LIMIT_BLOCKS, worst
 
 BIN, FIX = sys.argv[1], sys.argv[2]
 W = tempfile.mkdtemp(prefix="fbtest-")
@@ -101,23 +102,34 @@ def no_faces_in_empty_scene():
 
 @case
 def each_style_hides_every_face():
-    for style in ["pixelate", "blur", "box"]:
+    for style in ["pixelate", "blur", "strong", "box"]:
         p = cp("group.jpg", f"style-{style}.jpg")
         r = run("redact", p, p, "--style", style)
         assert r["redacted"] == 4 and r["action"] == "redacted", r
-        again = run("detect", p)
-        assert again["faces"] == 0, (style, again["faces"])
+        left = worst(os.path.join(FIX, "group.jpg"), p, r["face_list"])
+        assert left < (LIMIT_BLOCKS if style == "pixelate" else LIMIT), (style, left)
 
 
 @case
-def high_sensitivity_still_hides_faces():
-    for style in ["pixelate", "blur", "box"]:
-        p = cp("group.jpg", f"hs-{style}.jpg")
-        run("redact", p, p, "--style", style)
-        # 0.5 is just above the plug-in's "high" setting (0.45). Smooth blur
-        # blobs can score ~0.3-0.45 as face-like shapes; that is not a leak.
-        again = run("detect", p, "--score", "0.5")
-        assert again["faces"] == 0, (style, again["face_list"])
+def blur_is_soft_and_only_on_the_face():
+    """No box: well outside the face nothing changes, and there is no hard edge."""
+    from PIL import ImageChops
+    src = os.path.join(W, "soft.png")
+    im = Image.open(os.path.join(FIX, "group.jpg")).convert("RGB")
+    im.save(src)
+    out = os.path.join(W, "soft-out.png")
+    r = run("redact", src, out)
+    diff = ImageChops.difference(im, Image.open(out).convert("RGB")).convert("L")
+    for f in r["face_list"]:
+        diff.paste(0, tuple(int(v) for v in (f["x"] - 0.5 * f["w"], f["y"] - 0.5 * f["h"], f["x"] + 1.5 * f["w"], f["y"] + 1.5 * f["h"])))
+    assert diff.getextrema()[1] == 0, diff.getextrema()
+    # The corners stay as they are: a rectangle of the same size would change them.
+    full = ImageChops.difference(im, Image.open(out).convert("RGB")).convert("L").point(lambda v: 255 if v else 0)
+    for f in r["face_list"]:
+        area = full.crop(tuple(int(v) for v in (f["x"] - 0.5 * f["w"], f["y"] - 0.5 * f["h"], f["x"] + 1.5 * f["w"], f["y"] + 1.5 * f["h"])))
+        b = area.getbbox()
+        for x, y in ((b[0], b[1]), (b[2] - 1, b[1]), (b[0], b[3] - 1), (b[2] - 1, b[3] - 1)):
+            assert area.getpixel((x, y)) == 0, "square corner"
 
 
 @case
@@ -198,10 +210,9 @@ def people_untagged_and_tagged():
     assert kept == {"Ana Lima", "José Núñez"}, kept
     r2 = run("redact", q, q, "--people", "tagged")
     assert r2["redacted"] == 2, r2
-    after = run("detect", q)
-    # The two named regions are still in the XMP and are reported as region faces.
-    assert after["detected"] == 2, after["detected"]
-    assert sum(1 for f in after["face_list"] if f["from_region"]) == 2
+    src = os.path.join(FIX, "group.jpg")
+    for f in r2["face_list"]:  # exactly the named ones are hidden
+        assert (worst(src, q, [f]) < LIMIT) == bool(f["name"]), (f["name"], worst(src, q, [f]))
 
 
 @case
@@ -231,6 +242,237 @@ def png_output():
     out = os.path.join(W, "g.png")
     run("redact", p, out, "--metadata", "strip")
     assert open(out, "rb").read(8) == b"\x89PNG\r\n\x1a\n"
+
+
+def pixel_info(path):
+    r = subprocess.run(["identify", "-format", "%z %[channels] %[colorspace]", path], capture_output=True, text=True)
+    return r.stdout
+
+
+def png_with(name, bits=8, alpha=False, regions=None):
+    """group.jpg as a PNG with a colour profile, EXIF, XMP (with a thumbnail inside)."""
+    dst = os.path.join(W, name)
+    icc = os.path.join(W, "wide.icc")
+    open(icc, "wb").write(ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes())
+    im = Image.open(os.path.join(FIX, "group.jpg")).convert("RGBA" if alpha else "RGB")
+    if alpha:
+        im.putalpha(Image.linear_gradient("L").resize(im.size))
+    im.save(dst, icc_profile=open(icc, "rb").read())
+    if bits == 16:
+        tool = shutil.which("magick") or "convert"
+        subprocess.run([tool, dst, "-depth", "16", "-evaluate", "add", "0.2%", "-profile", icc, "PNG48:" + dst], check=True)
+    thumb = os.path.join(W, "thumb.jpg")
+    im.convert("RGB").resize((160, 160)).save(thumb, quality=80)
+    args = ["exiftool", "-q", "-overwrite_original", "-EXIF:Artist=Test Studio", "-EXIF:GPSLatitude=12.5",
+            "-XMP-dc:Subject=event", f"-XMP-xmp:ThumbnailImage<={thumb}", "-XMP-xmp:ThumbnailFormat=JPEG"]
+    if regions:
+        items = ",".join("{Area={X=%.4f,Y=%.4f,W=%.4f,H=%.4f,Unit=normalized},Name=%s,Type=Face}" %
+                         (r["cx"], r["cy"], r["w"], r["h"], r["name"]) for r in regions)
+        args.append("-XMP-mwg-rs:RegionInfo={AppliedToDimensions={W=1800,H=1800,Unit=pixel},RegionList=[%s]}" % items)
+    subprocess.run(args + [dst], check=True)
+    return dst
+
+
+@case
+def png_keeps_profile_depth_and_metadata():
+    p = png_with("rich16.png", bits=16)
+    src = os.path.join(W, "rich16-src.png")
+    shutil.copy(p, src)
+    icc = Image.open(p).info.get("icc_profile")
+    assert icc and pixel_info(p).startswith("16"), pixel_info(p)
+    r = run("redact", p, p)
+    assert r["redacted"] == 4 and r["thumbnails_removed"] >= 1, r
+    assert pixel_info(p).startswith("16"), pixel_info(p)
+    assert Image.open(p).info.get("icc_profile") == icc, "colour profile kept"
+    m = exif(p)
+    assert m.get("IFD0:Artist") == "Test Studio" and any("GPSLatitude" in k for k in m), m
+    assert "XMP-dc:Subject" in m and "XMP-xmp:ThumbnailImage" not in m, [k for k in m if "XMP" in k]
+    assert worst(src, p, r["face_list"]) < LIMIT
+
+
+@case
+def png_strip_and_transparency():
+    p = png_with("alpha.png", alpha=True)
+    before = Image.open(p).getchannel("A").tobytes()
+    icc = Image.open(p).info.get("icc_profile")
+    r = run("redact", p, p, "--metadata", "strip", "--style", "box")
+    im = Image.open(p)
+    assert r["redacted"] == 4 and im.mode == "RGBA" and im.info.get("icc_profile") == icc
+    x = int(r["face_list"][0]["x"] + 20); y = int(r["face_list"][0]["y"] + 20)
+    assert im.getpixel((x, y)) == (0, 0, 0, 255), im.getpixel((x, y))
+    corner = im.getchannel("A").crop((0, 0, 20, 1800)).tobytes()
+    assert corner == Image.frombytes("L", (1800, 1800), before).crop((0, 0, 20, 1800)).tobytes(), "transparency kept"
+    m = exif(p)
+    assert not [k for k in m if k.split(":")[0] in ("IFD0", "GPS") or k.startswith("XMP")], list(m)
+
+
+@case
+def png_names_are_read():
+    faces = run("detect", os.path.join(FIX, "group.jpg"))["face_list"]
+    p = png_with("named.png", regions=regions_for(faces[:1], 1800, ["Ana Lima"]))
+    r = run("redact", p, p, "--people", "tagged")
+    assert r["named_regions"] == 1 and r["redacted"] == 1, r
+
+
+@case
+def png_without_faces_is_not_reencoded():
+    p = os.path.join(W, "plain.png")
+    Image.open(os.path.join(FIX, "noface.jpg")).save(p)
+    before = open(p, "rb").read()
+    assert run("redact", p, p)["action"] == "unchanged" and open(p, "rb").read() == before
+
+
+@case
+def one_name_covers_only_one_face():
+    """Two people cheek to cheek: the named region overlaps both boxes. Only the
+    named person may stay visible."""
+    src = Image.open(os.path.join(FIX, "group.jpg"))
+    f = run("detect", os.path.join(FIX, "group.jpg"))["face_list"][0]
+    m = 0.05 * f["w"]
+    face = src.crop((int(f["x"] - m), int(f["y"] - m), int(f["x"] + f["w"] + m), int(f["y"] + f["h"] + m)))
+    im = Image.new("RGB", (1800, 1800), (120, 130, 140))
+    im.paste(face, (500, 700))
+    im.paste(face.transpose(Image.FLIP_LEFT_RIGHT), (500 + face.width, 700))
+    p = os.path.join(W, "cheek.jpg")
+    im.save(p, quality=95)
+    found = run("detect", p)["face_list"]
+    assert len(found) == 2, found
+    a, b = sorted(found, key=lambda q: q["x"])
+    # Lightroom's regions are generous: this one reaches over a third of the neighbour.
+    x0, x1 = a["x"], b["x"] + 0.45 * b["w"]
+    reg = {"X": (x0 + x1) / 2 / 1800, "Y": (a["y"] + a["h"] / 2) / 1800, "W": (x1 - x0) / 1800, "H": a["h"] / 1800}
+    subprocess.run(["exiftool", "-q", "-overwrite_original",
+                    "-XMP-mwg-rs:RegionInfo={AppliedToDimensions={W=1800,H=1800,Unit=pixel},RegionList=[{Area={X=%(X).4f,Y=%(Y).4f,W=%(W).4f,H=%(H).4f,Unit=normalized},Name=Ana,Type=Face}]}" % reg, p], check=True)
+    r = run("redact", p, p, "--people", "untagged")
+    assert r["matched"] == 1 and r["redacted"] == 1, r
+
+
+@case
+def sideways_photos():
+    """All 8 EXIF orientations: faces found, covered in the right place, tag kept even after strip."""
+    undo = {1: None, 2: Image.FLIP_LEFT_RIGHT, 3: Image.ROTATE_180, 4: Image.FLIP_TOP_BOTTOM, 5: Image.TRANSPOSE,
+            6: Image.ROTATE_90, 7: Image.TRANSVERSE, 8: Image.ROTATE_270}
+    src = Image.open(os.path.join(FIX, "group.jpg")).crop((0, 0, 1800, 1000))
+    for o, op in undo.items():
+        p = os.path.join(W, "o%d.jpg" % o)
+        ex = Image.Exif()
+        ex[0x0112] = o
+        (src.transpose(op) if op is not None else src).save(p, quality=95, exif=ex)
+        want = run("detect", p)["faces"]
+        assert want == 2, (o, want)
+        r = run("redact", p, p, "--metadata", "strip")
+        plain = os.path.join(W, "o-plain.jpg")
+        (src.transpose(op) if op is not None else src).save(plain, quality=95)
+        assert r["redacted"] == 2 and worst(plain, p, r["face_list"]) < LIMIT, (o, worst(plain, p, r["face_list"]))
+        assert Image.open(p).getexif().get(0x0112, 1) == o, o
+
+
+@case
+def grey_jpeg_stays_grey():
+    p = os.path.join(W, "grey.jpg")
+    Image.open(os.path.join(FIX, "group.jpg")).convert("L").save(p, quality=92)
+    r = run("redact", p, p)
+    assert r["redacted"] == 4 and Image.open(p).mode == "L", (r["redacted"], Image.open(p).mode)
+
+
+@case
+def colours_outside_faces_do_not_shift():
+    p = rich_copy("colour.jpg")
+    before = Image.open(p).convert("RGB").resize((36, 36), Image.BOX)
+    faces = run("redact", p, p, "--quality", "95")["face_list"]
+    after = Image.open(p).convert("RGB").resize((36, 36), Image.BOX)
+    worst, cells = 0, 0
+    for cx in range(36):
+        for cy in range(36):
+            x, y = cx * 50, cy * 50
+            if any(f["x"] - 0.4 * f["w"] < x + 50 and x < f["x"] + 1.4 * f["w"] and
+                   f["y"] - 0.4 * f["h"] < y + 50 and y < f["y"] + 1.4 * f["h"] for f in faces):
+                continue
+            cells += 1
+            worst = max([worst] + [abs(u - v) for u, v in zip(before.getpixel((cx, cy)), after.getpixel((cx, cy)))])
+    assert cells > 200 and worst <= 1, (cells, worst)
+
+
+@case
+def rgb_coded_jpeg_keeps_its_colours():
+    """A JPEG whose Adobe marker says "RGB, not YCbCr": the old marker must not be copied."""
+    p = os.path.join(W, "rgbcoded.jpg")
+    tool = shutil.which("magick") or "convert"
+    subprocess.run([tool, os.path.join(FIX, "group.jpg"), "-colorspace", "sRGB", "-define", "jpeg:colorspace=RGB",
+                    "-sampling-factor", "1x1", p], check=True)
+    a = Image.open(p).convert("RGB").resize((8, 8), Image.BOX)
+    run("redact", p, p, "--pad", "0", "--min-face", "100", "--quality", "95")
+    b = Image.open(p).convert("RGB").resize((8, 8), Image.BOX)
+    diff = sum(abs(x - y) for q, w in zip(a.getdata(), b.getdata()) for x, y in zip(q, w)) / 192
+    assert diff < 12, diff
+
+
+@case
+def file_size_limit():
+    p = cp("group.jpg", "limit.jpg")
+    r = run("redact", p, p, "--quality", "92", "--max-bytes", "150000")
+    assert os.path.getsize(p) <= 150000 and "over_limit" not in r and r["quality"] < 92, (os.path.getsize(p), r["quality"])
+    p = cp("group.jpg", "limit2.jpg")
+    assert run("redact", p, p, "--max-bytes", "3000").get("over_limit") == 1
+
+
+@case
+def pictures_hidden_in_xmp_are_removed():
+    p = rich_copy("xmpthumb.jpg")
+    thumb = os.path.join(W, "thumb.jpg")
+    subprocess.run(["exiftool", "-q", "-overwrite_original", f"-XMP-xmp:ThumbnailImage<={thumb}", "-XMP-xmp:ThumbnailFormat=JPEG", p], check=True)
+    assert "XMP-xmp:ThumbnailImage" in exif(p)
+    run("redact", p, p)
+    m = exif(p)
+    assert "XMP-xmp:ThumbnailImage" not in m and m.get("XMP-dc:Subject") == "event", [k for k in m if "XMP" in k]
+    assert not [k for k in m if "Preview" in k or "Thumbnail" in k], list(m)
+
+
+@case
+def camera_previews_in_the_maker_note_are_removed():
+    """Cameras keep a small copy of the photo in their private MakerNote block."""
+    import struct
+    small = os.path.join(W, "mini.jpg")
+    Image.open(os.path.join(FIX, "group.jpg")).resize((160, 160)).save(small, quality=70)
+    mini = open(small, "rb").read()
+    for end in ("<", ">"):
+        def entry(tag, typ, n, val):
+            return struct.pack(end + "HHI", tag, typ, n) + (val if isinstance(val, bytes) else struct.pack(end + "I", val))
+        short = lambda v: struct.pack(end + "HH", v, 0)
+        make = b"TestCam\0"
+        note = b"TESTNOTE" + mini
+        sub_at = 8 + 2 + 3 * 12 + 4
+        data_at = sub_at + 2 + 3 * 12 + 4
+        ifd0 = struct.pack(end + "H", 3) + entry(0x010F, 2, 8, data_at) + entry(0x0112, 3, 1, short(1)) + entry(0x8769, 4, 1, sub_at) + b"\0" * 4
+        sub = struct.pack(end + "H", 3) + entry(0x8827, 3, 1, short(400)) + entry(0x927C, 7, len(note), data_at + 8) + entry(0xA402, 3, 1, short(1)) + b"\0" * 4
+        tiff = (b"II" if end == "<" else b"MM") + struct.pack(end + "HI", 42, 8) + ifd0 + sub + make + note
+        p = os.path.join(W, "note.jpg")
+        Image.open(os.path.join(FIX, "group.jpg")).save(p, quality=92, exif=b"Exif\0\0" + tiff)
+        assert mini in open(p, "rb").read()
+        r = run("redact", p, p)
+        b = open(p, "rb").read()
+        assert r["thumbnails_removed"] == 1 and mini not in b and b.count(b"\xff\xd8\xff") == 1, r
+        m = exif(p)
+        assert m.get("IFD0:Make") == "TestCam" and m.get("ExifIFD:ISO") == 400 and m.get("ExifIFD:ExposureMode") == 1, m
+        assert not [k for k in m if "Warning" in k], m
+
+
+@case
+def full_disk_is_an_error():
+    if not os.path.exists("/dev/shm") or os.geteuid() != 0 and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode:
+        print("     (skipped: needs a small test disk)")
+        return
+    d = os.path.join(W, "small")
+    os.makedirs(d)
+    sudo = [] if os.geteuid() == 0 else ["sudo", "-n"]
+    if subprocess.run(sudo + ["mount", "-t", "tmpfs", "-o", "size=60k,mode=777", "tmpfs", d], capture_output=True).returncode:
+        print("     (skipped: cannot mount)")
+        return
+    try:
+        r = subprocess.run([BIN, "redact", os.path.join(FIX, "group.jpg"), os.path.join(d, "o.jpg")], capture_output=True, text=True)
+        assert r.returncode == 2 and "ok=0" in r.stdout and not os.listdir(d), (r.returncode, r.stdout, os.listdir(d))
+    finally:
+        subprocess.run(sudo + ["umount", d])
 
 
 @case

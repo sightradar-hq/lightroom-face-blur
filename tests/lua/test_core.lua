@@ -6,17 +6,17 @@ local Core = require "FaceBlurCore"
 
 T.case("defaults", function()
   local s = Core.normalize(nil)
-  T.eq(s.faceblur_style, "pixelate"); T.eq(s.faceblur_padding, 25); T.eq(s.faceblur_minFace, 16)
+  T.eq(s.faceblur_style, "blur"); T.eq(s.faceblur_padding, 0); T.eq(s.faceblur_minFace, 16)
   T.eq(s.faceblur_people, "all"); T.eq(s.faceblur_metadata, "keep"); T.eq(s.faceblur_failClosed, true)
 end)
 
 T.case("normalize clamps and rejects bad values", function()
   local s = Core.normalize { faceblur_style = "sparkles", faceblur_padding = 500, faceblur_minFace = 1,
     faceblur_people = "x", faceblur_metadata = "y", faceblur_sensitivity = "z" }
-  T.eq(s.faceblur_style, "pixelate"); T.eq(s.faceblur_padding, 100); T.eq(s.faceblur_minFace, 4)
+  T.eq(s.faceblur_style, "blur"); T.eq(s.faceblur_padding, 100); T.eq(s.faceblur_minFace, 4)
   T.eq(s.faceblur_people, "all"); T.eq(s.faceblur_metadata, "keep"); T.eq(s.faceblur_sensitivity, "normal")
   local s2 = Core.normalize { faceblur_padding = "abc", faceblur_minFace = 33.6 }
-  T.eq(s2.faceblur_padding, 25); T.eq(s2.faceblur_minFace, 34)
+  T.eq(s2.faceblur_padding, 0); T.eq(s2.faceblur_minFace, 34)
 end)
 
 T.case("false booleans survive normalize", function()
@@ -31,13 +31,13 @@ end)
 
 T.case("buildArgs redact", function()
   local a = Core.buildArgs({ faceblur_style = "blur", faceblur_padding = 30, faceblur_minFace = 20,
-    faceblur_sensitivity = "high", faceblur_people = "untagged", faceblur_metadata = "strip" }, "/in.jpg", "/out.jpg", 0.9)
+    faceblur_sensitivity = "high", faceblur_people = "untagged", faceblur_metadata = "strip" }, "/in.jpg", "/out.jpg", { quality = 0.9 })
   T.eq(table.concat(a, " "),
-    "redact /in.jpg /out.jpg --style blur --pad 0.30 --min-face 20 --score 0.45 --people untagged --metadata strip --quality 90")
+    "redact /in.jpg /out.jpg --style blur --pad 0.30 --min-face 20 --score 0.50 --people untagged --metadata strip --quality 90")
 end)
 
 T.case("buildArgs detect + style override", function()
-  local a = Core.buildArgs({}, "/in.jpg", nil, nil, "outline")
+  local a = Core.buildArgs({}, "/in.jpg", nil, { style = "outline" })
   T.eq(a[1], "detect"); T.eq(a[2], "/in.jpg"); T.eq(a[4], "outline")
 end)
 
@@ -98,10 +98,10 @@ T.case("summary notes", function()
   local head, notes, lines = Core.summarize(res, { faceblur_people = "untagged" })
   T.eq(head, "3 photos, 3 faces found, 3 covered.")
   T.eq(#notes, 3)
-  T.ok(notes[1]:find("1 photo failed and were not exported", 1, true) or notes[1]:find("failed", 1, true))
+  T.eq(notes[1], "1 photo failed and was NOT exported.")
   T.ok(notes[3]:find("Person Info", 1, true))
-  T.eq(lines[3], "c.jpg: FAILED (boom)")
-  T.eq(lines[1], "a.jpg: 3 faces, 3 covered")
+  T.eq(lines[1], "c.jpg: FAILED (boom)", "problems first")
+  T.eq(lines[3], "a.jpg: 3 faces, 3 covered")
 end)
 
 T.case("labels cover every value", function()

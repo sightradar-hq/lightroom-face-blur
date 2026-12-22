@@ -10,6 +10,8 @@ namespace fb {
 struct Face {
   cv::Rect2f box;  // in original image pixels
   float score = 0;
+  bool hasPoints = false;  // right eye, left eye, nose, right and left mouth corner
+  cv::Point2f point[5];
   bool tagged = false;     // matched a named face region from the file's XMP
   bool fromRegion = false; // box came from the file's face regions, not the detector
   std::string name;
@@ -37,12 +39,17 @@ class Detector {
 std::vector<Face> mergeFaces(std::vector<Face> faces, float iouThreshold);
 float iou(const cv::Rect2f& a, const cv::Rect2f& b);
 
-enum class Style { Blur, Pixelate, Box, Outline };
+enum class Style { Soft, Strong, Pixelate, Box, Outline };
 bool parseStyle(const std::string& s, Style& out);
 
-// Expands a face box by `pad` (fraction of its size) on every side, clamped to the image.
-cv::Rect padBox(const cv::Rect2f& box, float pad, const cv::Size& size);
+// Hides one face in place: 8 or 16 bit, 1, 3 or 4 channels (transparency is kept).
+// Blur and pixelate follow an oval that is turned with the head; the solid box is
+// a rectangle. `margin` widens the cover on every side, as a share of the face.
+// Same shape and strengths as SightRadar face-kit 0.1.9 (src/redact.ts).
+void redactFace(cv::Mat& img, const Face& face, Style style, float margin);
 
-void redactFace(cv::Mat& img, const cv::Rect2f& box, Style style, float pad);
+// Small grey copy of a face area, and the check that covering really changed it.
+cv::Mat faceSample(const cv::Mat& img, const cv::Rect2f& box);
+bool isCovered(const cv::Mat& before, const cv::Mat& after);
 
 }  // namespace fb

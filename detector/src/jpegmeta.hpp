@@ -1,4 +1,4 @@
-// JPEG metadata helpers: read, keep or strip APPn segments without touching
+// JPEG and PNG metadata helpers: read, keep or strip metadata without touching
 // the compressed image data. MIT licence, SightRadar team.
 #pragma once
 #include <cstdint>
@@ -38,12 +38,23 @@ bool removeExifThumbnail(JpegSegment& exif);
 // Removes Photoshop thumbnail resources (0x0409, 0x040C) from an APP13 segment.
 bool removePhotoshopThumbnail(JpegSegment& app13);
 
+// EXIF orientation (1 to 8; 1 when there is none).
+int exifOrientation(const uint8_t* tiff, size_t n);
+int jpegOrientation(const JpegParts& parts);
+
+// Cuts small copies of the photo out of an XMP packet.
+bool removeXmpThumbnails(std::string& xmp);
+
+// Removes the camera maker's private block (MakerNote): many cameras keep a
+// small copy of the photo in it. Returns true when there was one.
+bool removeMakerNote(JpegSegment& exif);
+
 enum class MetaMode { Keep, Strip };
 
 // Builds a new JPEG: SOI + metadata segments chosen from `source` + the
 // encoder's own non-metadata segments and image data from `encoded`.
 // Keep: copy EXIF (thumbnail removed), XMP, ICC, IPTC/APP13 (thumbnail removed), COM, JFIF.
-// Strip: copy only the ICC colour profile and the Adobe APP14 colour marker.
+// Strip: copy only the ICC colour profile (and the orientation, when the photo is stored sideways).
 std::vector<uint8_t> mergeMetadata(const std::vector<uint8_t>& source,
                                    const std::vector<uint8_t>& encoded,
                                    MetaMode mode, int* thumbnailsRemoved);
@@ -53,5 +64,14 @@ std::vector<uint8_t> stripLossless(const std::vector<uint8_t>& source);
 
 // Lossless keep: same file but with embedded thumbnails removed.
 std::vector<uint8_t> removeThumbnailsLossless(const std::vector<uint8_t>& source, int* removed);
+
+bool isPng(const std::vector<uint8_t>& bytes);
+std::string extractPngXmp(const std::vector<uint8_t>& png);
+int pngOrientation(const std::vector<uint8_t>& png);
+
+// The PNG counterpart of mergeMetadata: colour profile always, EXIF, XMP, text
+// and resolution in Keep mode. Returns {} when either file cannot be parsed.
+std::vector<uint8_t> mergePngMetadata(const std::vector<uint8_t>& source, const std::vector<uint8_t>& encoded,
+                                      MetaMode mode, int* thumbnailsRemoved);
 
 }  // namespace fb

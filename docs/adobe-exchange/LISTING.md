@@ -10,7 +10,7 @@ account (owner step, see the end).
 - **Platforms:** macOS 11+ (Apple silicon and Intel), Windows 10/11 64-bit
 - **Price:** Free
 - **Category:** Workflow / Productivity (secondary: Photography)
-- **Version:** 1.0.0
+- **Version:** 1.1.0
 - **Publisher name:** SightRadar
 - **Support URL:** https://github.com/sightradar-hq/lightroom-face-blur/issues
 - **Website:** https://sightradar.com/tools/lightroom-face-blur-plugin?utm_source=adobe-exchange&utm_medium=lightroom-face-blur-plugin
@@ -18,20 +18,20 @@ account (owner step, see the end).
 - **Licence:** MIT (source: https://github.com/sightradar-hq/lightroom-face-blur)
 
 ## Short description (max ~150 characters)
-Hide faces when you export: pixelate, blur or box every face automatically, on your computer. Free and open source.
+Hide every face when you export, with a soft blur shaped like the face. Runs on your computer. Free and open source.
 
 ## Long description
 Face Blur on Export adds a post-process action to Lightroom Classic's Export dialog. After Lightroom renders each photo, the plug-in finds the faces and covers them in the exported file, so you can publish event, school and news photos without showing people who did not agree to be shown.
 
-- Pixelate, blur, solid box, or "mark only" to check what would be covered
-- Padding, smallest face size and sensitivity settings
+- A soft blur that follows the face and does not turn it into a box; or a stronger, more even blur, Pixelate, a black box, or "mark only" to check what would be covered
+- Margin, smallest face size and sensitivity settings
 - Use the names from Lightroom's People view: cover everyone except the people you named, or only the people you named
 - Keep your metadata (the embedded thumbnail is removed so faces never leak), or strip it all
 - A face count per photo after every export, and a preview command
-- If a photo cannot be checked, it is not exported
+- If a photo cannot be checked, it is not exported, and you are told which one
 - Runs on your computer. Photos are not uploaded. No account, no sign-in.
 
-No face detector is perfect: small, turned or covered faces can be missed, so check your photos before publishing.
+No face detector is perfect: small, turned or covered faces can be missed, so check your photos before publishing. Strong is a smoother, more even look. For a sensitive photo, use the black box or Pixelate. No cover is a promise that nobody can recognise a person: hair, clothes and the place can still give someone away. Check every photo.
 
 ## Keywords
 face blur, blur faces, pixelate faces, anonymize, redact, privacy, GDPR, school photos, event photography, export, post-process
@@ -42,7 +42,7 @@ The plug-in processes photos only on the user's computer. It does not upload ima
 ## Assets in this folder (to create or check before submitting)
 - `icon-512.png`: product icon (the SightRadar mark), included.
 - Screenshots: (1) `screenshot-1-before-after.jpg`, included (synthetic faces; resize to the size Adobe asks for), (2) the Export dialog's Face Blur section, (3) the summary dialog, (4) the preview with red boxes. Screenshots 2-4 need a real Lightroom run (manual checklist), with synthetic faces only.
-- Package: the release zip from GitHub Releases (FaceBlur-1.0.0.zip).
+- Package: the release zip from GitHub Releases (FaceBlur-1.1.0.zip).
 
 ## Owner steps
 1. Create or sign in to an Adobe Exchange producer account (Adobe Developer Distribution, https://developer.adobe.com/distribute/) with the company Adobe ID.

@@ -8,5 +8,7 @@ Face Blur on Export - install
 4. Export: in the Export dialog, under Post-Process Actions (bottom left),
    open Face Blur, select it and click Insert. Set Image Format to JPEG.
 
+The plug-in is new. Try it on a few photos first and look at the result.
+
 Everything runs on your computer; photos are not uploaded.
 Help: https://sightradar.com/tools/lightroom-face-blur-plugin

@@ -19,7 +19,7 @@ local function checkDetector()
         tostring(res.version) .. ").", "info")
       return
     end
-    local msg = "The face detector could not run: " .. tostring(res.error) .. "."
+    local msg = "The face detector could not run: " .. tostring(res.error)
     if not WIN_ENV then
       local choice = LrDialogs.confirm("Face Blur", msg .. "\n\nmacOS may be blocking the detector because it was downloaded from the internet. " ..
         "Face Blur can clear the download flag on its own detector file (bin/mac/faceblur inside the plug-in) and try again.",
