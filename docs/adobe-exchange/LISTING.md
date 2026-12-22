@@ -15,6 +15,7 @@ account (owner step, see the end).
 - **Support URL:** https://github.com/sightradar-hq/lightroom-face-blur/issues
 - **Website:** https://sightradar.com/tools/lightroom-face-blur-plugin?utm_source=adobe-exchange&utm_medium=lightroom-face-blur-plugin
 - **Privacy policy URL:** https://sightradar.com/privacy (the plug-in itself collects nothing; see privacy text below)
+- **Not yet:** submit only after somebody has tried the plug-in in a real Lightroom Classic (docs/MANUAL_TEST_CHECKLIST.md)
 - **Licence:** MIT (source: https://github.com/sightradar-hq/lightroom-face-blur)
 
 ## Short description (max ~150 characters)
@@ -23,18 +24,18 @@ Hide every face when you export, with a soft blur shaped like the face. Runs on 
 ## Long description
 Face Blur on Export adds a post-process action to Lightroom Classic's Export dialog. After Lightroom renders each photo, the plug-in finds the faces and covers them in the exported file, so you can publish event, school and news photos without showing people who did not agree to be shown.
 
-- A soft blur that follows the face and does not turn it into a box; or a stronger, more even blur, Pixelate, a black box, or "mark only" to check what would be covered
+- A soft blur that follows the shape of the face; or a stronger, more even blur, Pixelate, a black box, or "mark only" to check what would be covered
 - Margin, smallest face size and sensitivity settings
 - Use the names from Lightroom's People view: cover everyone except the people you named, or only the people you named
-- Keep your metadata (the embedded thumbnail is removed so faces never leak), or strip it all
+- Keep your metadata (small copies of the photo inside the file are removed, because they would show the faces), or strip it all
 - A face count per photo after every export, and a preview command
 - If a photo cannot be checked, it is not exported, and you are told which one
 - Runs on your computer. Photos are not uploaded. No account, no sign-in.
 
-No face detector is perfect: small, turned or covered faces can be missed, so check your photos before publishing. Strong is a smoother, more even look. For a sensitive photo, use the black box or Pixelate. No cover is a promise that nobody can recognise a person: hair, clothes and the place can still give someone away. Check every photo.
+No face detector is perfect: small, turned or covered faces can be missed. Strong is a smoother, more even look. For a sensitive photo, use the black box or Pixelate. No cover is a promise that nobody can recognise a person: hair, clothes and the place can still give someone away. Check every photo.
 
 ## Keywords
-face blur, blur faces, pixelate faces, anonymize, redact, privacy, GDPR, school photos, event photography, export, post-process
+face blur, blur faces, pixelate faces, redact, privacy, school photos, event photography, export, post-process
 
 ## Privacy text (for the listing's data section)
 The plug-in processes photos only on the user's computer. It does not upload images, does not collect analytics, does not need an account and makes no network requests. Buttons in the Plug-in Manager open sightradar.com in the browser only when the user clicks them.

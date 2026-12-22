@@ -17,8 +17,9 @@ enough when something looks wrong.
    *You should see:* "Installed and running" with a green dot.
 2. **Check.** In the same window click **Check the face detector**.
    *You should see:* "The face detector works on this computer." A Mac may first
-   say it cannot be opened: close that message, then choose **Clear the flag and
-   retry**. On Windows, note any message from your antivirus.
+   say that "faceblur" cannot be opened. Click **Done** in that message, never
+   "Move to Bin" (that would delete part of the plug-in). Then choose **Clear the
+   flag and retry**. On Windows, note any message from your antivirus.
 3. **First export.** Select 5 photos, then File > Export. At the bottom left,
    under Post-Process Actions, open **Face Blur**, click its line and then
    **Insert**. Choose a new empty folder on the desktop, Image Format JPEG, and
@@ -44,7 +45,8 @@ enough when something looks wrong.
    *You should see:* both finish, all faces blurred.
 10. **Preview.** Select 3 photos, then Library > Plug-in Extras > Face Blur:
     preview faces in selected photos. *You should see:* a count for each photo;
-    "Show marked previews" opens pictures with red frames on the faces.
+    "Show marked previews" opens the folder with the pictures. Open one: there is
+    a red frame on each face.
 
 While you are in step 3 and 10, please take a screenshot of the Face Blur section,
 of the message with the face count, and of the preview (only with photos you may
